@@ -16,6 +16,7 @@
 #include <stdlib.h>
 #include <asm/gpio.h>
 #include <linux/bitops.h>
+#include <linux/delay.h>
 
 /* Register offset for each gpio */
 #define REG_OFFSET(x)          ((x) * 0x100)
@@ -39,6 +40,8 @@
 
 #define REG_STATUS             0x08
 #define REG_STATUS_VAL_MASK    0x1
+#define REG_RT_STS             0x10
+#define REG_RT_STS_VAL_MASK    0x1
 
 /* MODE_CTL */
 #define REG_CTL		0x40
@@ -56,6 +59,7 @@
 #define REG_DIG_VIN_VIN0       0
 
 #define REG_DIG_PULL_CTL       0x42
+#define REG_DIG_PULL_UP_30U    0x0
 #define REG_DIG_PULL_NO_PU     0x5
 
 #define REG_LV_MV_OUTPUT_CTL	0x44
@@ -119,35 +123,43 @@ static int qcom_gpio_set_direction(struct udevice *dev, unsigned int offset,
 	uint32_t gpio_base = plat->pid + REG_OFFSET(offset);
 	int ret = 0;
 
-	/* Disable the GPIO */
+	/*
+	 * For inputs (e.g. active-low Volume keys), avoid disabling REG_EN_CTL
+	 * which pulls REG_STATUS low transiently and causes phantom key presses.
+	 */
+	if (input) {
+		ret = _qcom_gpio_set_direction(dev, offset, true, 0);
+		if (ret < 0)
+			return ret;
+		return pmic_clrsetbits(dev->parent, gpio_base + REG_EN_CTL, 0,
+				       REG_EN_CTL_ENABLE);
+	}
+
+	/* Disable the GPIO before changing output driver settings */
 	ret = pmic_clrsetbits(dev->parent, gpio_base + REG_EN_CTL,
 			      REG_EN_CTL_ENABLE, 0);
 	if (ret < 0)
 		return ret;
 
-	_qcom_gpio_set_direction(dev, offset, input, value);
+	_qcom_gpio_set_direction(dev, offset, false, value);
 
-	/* Set the right pull (no pull) */
 	ret = pmic_reg_write(plat->pmic, gpio_base + REG_DIG_PULL_CTL,
 			     REG_DIG_PULL_NO_PU);
 	if (ret < 0)
 		return ret;
 
-	/* Configure output pin drivers if needed */
-	if (!input) {
-		/* Select the VIN - VIN0, pin is input so it doesn't matter */
-		ret = pmic_reg_write(plat->pmic, gpio_base + REG_DIG_VIN_CTL,
-				     REG_DIG_VIN_VIN0);
-		if (ret < 0)
-			return ret;
+	/* Select VIN0 for output driver */
+	ret = pmic_reg_write(plat->pmic, gpio_base + REG_DIG_VIN_CTL,
+			     REG_DIG_VIN_VIN0);
+	if (ret < 0)
+		return ret;
 
-		/* Set the right dig out control */
-		ret = pmic_reg_write(plat->pmic, gpio_base + REG_DIG_OUT_CTL,
-				     REG_DIG_OUT_CTL_CMOS |
-				     REG_DIG_OUT_CTL_DRIVE_L);
-		if (ret < 0)
-			return ret;
-	}
+	/* Set the right dig out control */
+	ret = pmic_reg_write(plat->pmic, gpio_base + REG_DIG_OUT_CTL,
+			     REG_DIG_OUT_CTL_CMOS |
+			     REG_DIG_OUT_CTL_DRIVE_L);
+	if (ret < 0)
+		return ret;
 
 	/* Enable the GPIO */
 	return pmic_clrsetbits(dev->parent, gpio_base + REG_EN_CTL, 0,
@@ -204,7 +216,11 @@ static int qcom_gpio_get_value(struct udevice *dev, unsigned offset)
 	uint32_t gpio_base = plat->pid + REG_OFFSET(offset);
 	int reg;
 
-	reg = pmic_reg_read(plat->pmic, gpio_base + REG_STATUS);
+	/* LV/MV PMIC GPIOs (e.g. PM8150) report live input state in INT_RT_STS (0x10) */
+	if (plat->lv_mv_type)
+		reg = pmic_reg_read(plat->pmic, gpio_base + REG_RT_STS);
+	else
+		reg = pmic_reg_read(plat->pmic, gpio_base + REG_STATUS);
 	if (reg < 0)
 		return reg;
 
@@ -321,9 +337,6 @@ static int qcom_gpio_probe(struct udevice *dev)
 		return log_msg_ret("bad subtype", -ENXIO);
 	}
 
-	plat->lv_mv_type = val == REG_SUBTYPE_GPIO_LV ||
-			   val == REG_SUBTYPE_GPIO_MV;
-
 	/*
 	 * Parse basic GPIO count specified via the gpio-ranges property
 	 * as specified in upstream devicetrees
@@ -337,6 +350,49 @@ static int qcom_gpio_probe(struct udevice *dev)
 
 	uc_priv->gpio_count = plat->pin_count;
 	uc_priv->bank_name = "pmic";
+
+	/*
+	 * Apply DT pinconfig subnodes (power-source / bias-pull-up / input-enable)
+	 * directly on probe so PM8150 input keys (e.g. gpio6 VIN1 1.8V) are ready
+	 * immediately even before pinctrl_select_state runs.
+	 */
+	{
+		ofnode sub;
+
+		dev_for_each_subnode(sub, dev) {
+			const char *pin = ofnode_read_string(sub, "pins");
+			u32 vin = 0;
+			unsigned int idx;
+			u32 gbase;
+
+			if (!pin || strncmp(pin, "gpio", 4))
+				continue;
+			idx = simple_strtoul(pin + 4, NULL, 10);
+			if (idx < 1 || idx > plat->pin_count)
+				continue;
+			gbase = plat->pid + REG_OFFSET(idx - 1);
+
+			if (!ofnode_read_u32(sub, "power-source", &vin))
+				pmic_reg_write(plat->pmic, gbase + REG_DIG_VIN_CTL,
+					       vin & 0x7);
+			if (ofnode_read_bool(sub, "bias-pull-up"))
+				pmic_reg_write(plat->pmic, gbase + REG_DIG_PULL_CTL,
+					       REG_DIG_PULL_UP_30U);
+			if (ofnode_read_bool(sub, "input-enable")) {
+				_qcom_gpio_set_direction(dev, idx - 1, true, 0);
+				pmic_clrsetbits(plat->pmic, gbase + REG_EN_CTL,
+						0, REG_EN_CTL_ENABLE);
+			}
+			udelay(2000);
+			printf("pm8150-gpio: gpio%u vin=%02x pull=%02x en=%02x sts=%02x rt=%02x\n",
+			       idx,
+			       pmic_reg_read(plat->pmic, gbase + REG_DIG_VIN_CTL),
+			       pmic_reg_read(plat->pmic, gbase + REG_DIG_PULL_CTL),
+			       pmic_reg_read(plat->pmic, gbase + REG_EN_CTL),
+			       pmic_reg_read(plat->pmic, gbase + REG_STATUS),
+			       pmic_reg_read(plat->pmic, gbase + REG_RT_STS));
+		}
+	}
 
 	return 0;
 }
@@ -364,13 +420,16 @@ U_BOOT_DRIVER(qcom_pmic_gpio) = {
 static const struct pinconf_param qcom_pmic_pinctrl_conf_params[] = {
 	{ "output-high", PIN_CONFIG_OUTPUT_ENABLE, 1 },
 	{ "output-low", PIN_CONFIG_OUTPUT, 0 },
+	{ "input-enable", PIN_CONFIG_INPUT_ENABLE, 1 },
+	{ "bias-pull-up", PIN_CONFIG_BIAS_PULL_UP, 1 },
+	{ "power-source", PIN_CONFIG_POWER_SOURCE, 0 },
 };
 
 static int qcom_pmic_pinctrl_get_pins_count(struct udevice *dev)
 {
-	struct qcom_pmic_gpio_data *plat = dev_get_plat(dev);
+	struct qcom_pmic_gpio_data *plat = dev_get_plat(dev->parent);
 
-	return plat->pin_count;
+	return plat ? plat->pin_count : 0;
 }
 
 static const char *qcom_pmic_pinctrl_get_pin_name(struct udevice *dev, unsigned int selector)
@@ -386,8 +445,29 @@ static const char *qcom_pmic_pinctrl_get_pin_name(struct udevice *dev, unsigned 
 static int qcom_pmic_pinctrl_pinconf_set(struct udevice *dev, unsigned int selector,
 					 unsigned int param, unsigned int arg)
 {
-	/* We only support configuring the pin as an output, either low or high */
-	return _qcom_gpio_set_direction(dev, selector, false,
+	struct qcom_pmic_gpio_data *plat = dev_get_plat(dev->parent);
+	u32 gpio_base;
+
+	if (!plat || !plat->pmic)
+		return -ENODEV;
+	gpio_base = plat->pid + REG_OFFSET(selector);
+
+	if (param == PIN_CONFIG_POWER_SOURCE)
+		return pmic_reg_write(plat->pmic, gpio_base + REG_DIG_VIN_CTL,
+				      arg & 0x7);
+	if (param == PIN_CONFIG_BIAS_PULL_UP)
+		return pmic_reg_write(plat->pmic, gpio_base + REG_DIG_PULL_CTL,
+				      REG_DIG_PULL_UP_30U);
+	if (param == PIN_CONFIG_INPUT_ENABLE) {
+		int r = _qcom_gpio_set_direction(dev->parent, selector, true, 0);
+		if (r < 0)
+			return r;
+		return pmic_clrsetbits(plat->pmic, gpio_base + REG_EN_CTL, 0,
+				       REG_EN_CTL_ENABLE);
+	}
+
+	/* Output, either low or high */
+	return _qcom_gpio_set_direction(dev->parent, selector, false,
 					param == PIN_CONFIG_OUTPUT_ENABLE);
 }
 

@@ -15,6 +15,7 @@
 #include <asm/gpio.h>
 #include <linux/delay.h>
 #include <linux/input.h>
+#include <time.h>
 
 /**
  * struct button_kbd_priv - driver private data
@@ -27,6 +28,8 @@ struct button_kbd_priv {
 	struct input_config *input;
 	u32 button_size;
 	u32 *old_state;
+	u32 last_press_code;
+	ulong last_press_ms;
 };
 
 static int button_kbd_start(struct udevice *dev)
@@ -64,6 +67,18 @@ static int button_kbd_start(struct udevice *dev)
 	priv->button_size = i;
 	priv->old_state = calloc(i, sizeof(int));
 
+	/* Record initial resting button states so held boot keys don't fire phantom events */
+	i = 0;
+	uclass_id_foreach_dev(UCLASS_BUTTON, button_gpio_devp, uc) {
+		struct button_uc_plat *uc_plat = dev_get_uclass_plat(button_gpio_devp);
+
+		if (!uc_plat->label)
+			continue;
+		if (i < priv->button_size)
+			priv->old_state[i] = button_get_state(button_gpio_devp);
+		i++;
+	}
+
 	return 0;
 }
 
@@ -81,16 +96,34 @@ int button_read_keys(struct input_config *input)
 		if (!uc_plat->label)
 			continue;
 		code = button_get_code(button_gpio_devp);
-		if (!code)
+		if (!code) {
+			i++;
 			continue;
+		}
 
 		state = button_get_state(button_gpio_devp);
 		state_changed = state != priv->old_state[i];
 
 		if (state_changed) {
-			debug("%s: %d\n", uc_plat->label, code);
+			debug("%s: %d (state=%d)\n", uc_plat->label, code, state);
 			priv->old_state[i] = state;
-			input_add_keycode(input, code, state);
+			/*
+			 * Deduplicate rapid identical key presses (e.g. if a physical key
+			 * is wired to both PMIC PON resin and PMIC GPIO) within 150 ms.
+			 */
+			if (state) {
+				ulong now = get_timer(0);
+
+				if (code == priv->last_press_code &&
+				    (now - priv->last_press_ms) < 150) {
+					i++;
+					continue;
+				}
+				priv->last_press_code = code;
+				priv->last_press_ms = now;
+			}
+			/* input_add_keycode 3rd arg is 'bool release': false on press, true on release */
+			input_add_keycode(input, code, !state);
 		}
 		i++;
 	}

@@ -470,8 +470,8 @@ enum bootmenu_key bootmenu_autoboot_loop(struct bootmenu_data *menu,
 		int ichar;
 
 		if (ansi)
-			printf(ANSI_CURSOR_POSITION, menu->count + 5, 3);
-		printf("Hit any key to stop autoboot: %d ", menu->delay);
+			printf(ANSI_CURSOR_POSITION, menu->count * 2 + 13, 4);
+		printf("\033[1;32mAuto-booting TWRP in %d s (Vol Up/Down to choose)...\033[0m   ", menu->delay);
 		for (i = 0; i < 100; ++i) {
 			if (!tstc()) {
 				schedule();
@@ -516,7 +516,7 @@ enum bootmenu_key bootmenu_autoboot_loop(struct bootmenu_data *menu,
 	}
 
 	if (ansi)
-		printf(ANSI_CURSOR_POSITION ANSI_CLEAR_LINE, menu->count + 5, 1);
+		printf(ANSI_CURSOR_POSITION ANSI_CLEAR_LINE, menu->count * 2 + 13, 1);
 
 	if (menu->delay == 0)
 		key = BKEY_SELECT;

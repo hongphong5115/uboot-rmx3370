@@ -284,7 +284,7 @@ static int pinctrl_generic_set_state_one(struct udevice *dev,
 
 	dev_for_each_property(property, config) {
 		value = dev_read_prop_by_prop(&property, &propname, &len);
-		if (!value) {
+		if (!value && len != 0) {
 			free_name_with_prefix(function_propname, prefix);
 			return -EINVAL;
 		}
@@ -292,6 +292,10 @@ static int pinctrl_generic_set_state_one(struct udevice *dev,
 		/* pinmux subnodes already have their muxing set */
 		if (subnode_type != PST_PINMUX &&
 		    !strcmp(propname, function_propname)) {
+			if (!value) {
+				free_name_with_prefix(function_propname, prefix);
+				return -EINVAL;
+			}
 			func_selector = pinmux_func_name_to_selector(dev,
 								     value);
 			if (func_selector < 0) {
@@ -308,7 +312,7 @@ static int pinctrl_generic_set_state_one(struct udevice *dev,
 			if (param < 0)
 				continue; /* just skip unknown properties */
 
-			if (len >= sizeof(fdt32_t))
+			if (value && len >= sizeof(fdt32_t))
 				arg = fdt32_to_cpu(*(fdt32_t *)value);
 			else
 				arg = default_val;

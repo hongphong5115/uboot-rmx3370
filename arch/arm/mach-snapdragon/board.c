@@ -30,6 +30,9 @@
 
 enum qcom_boot_source qcom_boot_source __section(".data") = 0;
 enum qcom_memmap_source qcom_memmap_source __section(".data") = 0;
+static char prevbl_serialno[32] __section(".data") = { 0 };
+
+static int get_cmdline_option(const char *cmdline, const char *key, char *out, int out_len);
 
 #if CONFIG_IS_ENABLED(SYSRESET_PSCI)
 static void show_psci_version(void)
@@ -98,19 +101,28 @@ int board_fdt_blob_setup(void **fdtp)
 		panic("Internal FDT is invalid and no external FDT was provided! (fdt=%#llx)\n",
 		      (phys_addr_t)external_fdt);
 
-	/* Prefer memory information from internal DT if it's present */
-	if (internal_valid)
-		ret = qcom_parse_memory(internal_fdt, true);
-
-	if (ret < 0 && external_valid) {
-		/* No internal FDT or it lacks a proper /memory node.
-		 * The previous bootloader handed us something, let's try that.
-		 */
-		if (internal_valid)
-			debug("No memory info in internal FDT, falling back to external\n");
+	/*
+	 * When chainloaded from Android ABL (external_valid), prefer ABL's
+	 * external FDT for /memory (already carved out for TZ/HYP/XPU) and
+	 * preserve androidboot.serialno before switching to internal_fdt.
+	 */
+	if (external_valid) {
+		int chosen_off;
+		const char *ext_args;
 
 		ret = qcom_parse_memory(external_fdt, false);
+
+		chosen_off = fdt_path_offset(external_fdt, "/chosen");
+		if (chosen_off >= 0) {
+			ext_args = fdt_getprop(external_fdt, chosen_off, "bootargs", NULL);
+			if (ext_args)
+				get_cmdline_option(ext_args, "androidboot.serialno=",
+						   prevbl_serialno, sizeof(prevbl_serialno));
+		}
 	}
+
+	if (ret < 0 && internal_valid)
+		ret = qcom_parse_memory(internal_fdt, true);
 
 	if (ret < 0)
 		panic("No valid memory ranges found!\n");
@@ -209,6 +221,11 @@ void qcom_set_serialno(void)
 
 	if (env_get("serial#"))
 		return;
+
+	if (prevbl_serialno[0] != '\0') {
+		env_set("serial#", prevbl_serialno);
+		return;
+	}
 
 	if (!qcom_socinfo_init())
 		return;
@@ -455,12 +472,11 @@ int board_late_init(void)
 
 	qcom_show_boot_context();
 
-	if (IS_ENABLED(CONFIG_SCSI)) {
-		/* Scan for SCSI devices */
-		ret = scsi_scan_new(false);
-		if (ret)
-			debug("Failed to scan SCSI devices: %d\n", ret);
-	}
+	/*
+	 * Defer UFS SCSI scan until first Fastboot storage access or explicit
+	 * 'scsi scan' so USB Fastboot comes up immediately for diagnostics.
+	 */
+	(void)ret;
 
 	/* Configure the dfu_string for capsule updates */
 	qcom_configure_capsule_updates();

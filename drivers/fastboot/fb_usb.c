@@ -8,6 +8,7 @@
  */
 
 #include <console.h>
+#include <dm/device.h>
 #include <fastboot.h>
 #include <g_dnl.h>
 #include <stdio.h>
@@ -40,13 +41,22 @@ int fastboot_usb_run(int controller_index, void *buf_addr, u32 buf_size)
 		goto out_unregister;
 	}
 
+#ifndef CONFIG_XPL_BUILD
+	/* Drain any stale button keypresses before entering Fastboot loop */
+	if (CONFIG_IS_ENABLED(CMD_FASTBOOT_ABORT_KEYED)) {
+		while (tstc())
+			getchar();
+	}
+#endif
+
 	while (!g_dnl_detach()) {
 #ifndef CONFIG_XPL_BUILD
 		/* SPL callers own the session lifetime and may have no console. */
 		if (CONFIG_IS_ENABLED(CMD_FASTBOOT_ABORT_KEYED)) {
-			if (tstc()) {
-				getchar();
-				puts("\rOperation aborted.\n");
+			if (!fastboot_data_remaining() && tstc()) {
+				while (tstc())
+					getchar();
+				puts("\rExiting Fastboot -> Boot Menu...\n");
 				break;
 			}
 		} else if (ctrlc()) {

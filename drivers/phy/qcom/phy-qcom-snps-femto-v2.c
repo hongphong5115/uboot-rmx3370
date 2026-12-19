@@ -12,6 +12,7 @@
 #include <errno.h>
 #include <generic-phy.h>
 #include <malloc.h>
+#include <power/regulator.h>
 #include <reset.h>
 
 #include <asm/io.h>
@@ -61,6 +62,9 @@
 struct qcom_snps_hsphy {
 	void __iomem *base;
 	struct reset_ctl_bulk resets;
+	struct udevice *vdda_pll;
+	struct udevice *vdda18;
+	struct udevice *vdda33;
 };
 
 /*
@@ -140,9 +144,21 @@ static int qcom_snps_hsphy_power_on(struct phy *phy)
 	struct qcom_snps_hsphy *priv = dev_get_priv(phy->dev);
 	int ret;
 
+	if (CONFIG_IS_ENABLED(DM_REGULATOR)) {
+		if (priv->vdda_pll)
+			regulator_set_enable_if_allowed(priv->vdda_pll, true);
+		if (priv->vdda18)
+			regulator_set_enable_if_allowed(priv->vdda18, true);
+		if (priv->vdda33)
+			regulator_set_enable_if_allowed(priv->vdda33, true);
+		udelay(150);
+	}
+
 	ret = reset_deassert_bulk(&priv->resets);
 	if (ret)
 		return ret;
+
+	udelay(150);
 
 	ret = qcom_snps_hsphy_usb_init(phy);
 	if (ret)
@@ -173,6 +189,12 @@ static int qcom_snps_hsphy_phy_probe(struct udevice *dev)
 	if (ret < 0) {
 		printf("failed to get resets, ret = %d\n", ret);
 		return ret;
+	}
+
+	if (CONFIG_IS_ENABLED(DM_REGULATOR)) {
+		device_get_supply_regulator(dev, "vdda-pll-supply", &priv->vdda_pll);
+		device_get_supply_regulator(dev, "vdda18-supply", &priv->vdda18);
+		device_get_supply_regulator(dev, "vdda33-supply", &priv->vdda33);
 	}
 
 	reset_assert_bulk(&priv->resets);

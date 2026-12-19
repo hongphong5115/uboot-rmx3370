@@ -418,10 +418,12 @@ static int fastboot_tx_write_str(const char *buffer)
 	return fastboot_tx_write(buffer, strlen(buffer));
 }
 
+static int pending_reset_cmd = FASTBOOT_COMMAND_REBOOT;
+
 static void compl_do_reset(struct usb_ep *ep, struct usb_request *req)
 {
 	g_dnl_unregister();
-	fastboot_handle_boot(FASTBOOT_COMMAND_REBOOT, true);
+	fastboot_handle_boot(pending_reset_cmd, true);
 }
 
 static unsigned int rx_bytes_expected(struct usb_ep *ep)
@@ -567,13 +569,16 @@ static void rx_handler_command(struct usb_ep *ep, struct usb_request *req)
 			break;
 
 		case FASTBOOT_COMMAND_CONTINUE:
+		case FASTBOOT_COMMAND_OEM_TWRP:
+		case FASTBOOT_COMMAND_OEM_FASTBOOTD:
+		case FASTBOOT_COMMAND_REBOOT_FASTBOOTD:
 			fastboot_func->in_req->complete = do_exit_on_complete;
 			break;
 
 		case FASTBOOT_COMMAND_REBOOT:
 		case FASTBOOT_COMMAND_REBOOT_BOOTLOADER:
-		case FASTBOOT_COMMAND_REBOOT_FASTBOOTD:
 		case FASTBOOT_COMMAND_REBOOT_RECOVERY:
+			pending_reset_cmd = cmd;
 			fastboot_func->in_req->complete = compl_do_reset;
 			break;
 		case FASTBOOT_COMMAND_ACMD:

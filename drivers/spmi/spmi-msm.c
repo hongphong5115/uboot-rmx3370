@@ -95,12 +95,14 @@ struct msm_spmi_priv {
 
 static u32 pmic_arb_fmt_cmd_v1(u8 opc, u8 sid, u8 pid, u8 off)
 {
-	return (opc << 27) | (sid << 20) | (pid << 12) | (off << 4) | 1;
+	/* SPMI byte count field is (len - 1): 0 = 1 byte (1 would clobber off + 1) */
+	return (opc << 27) | (sid << 20) | (pid << 12) | (off << 4) | 0;
 }
 
 static u32 pmic_arb_fmt_cmd_v2(u8 opc, u8 off)
 {
-	return (opc << 27) | (off << 4) | 1;
+	/* SPMI byte count field is (len - 1): 0 = 1 byte (1 would clobber off + 1) */
+	return (opc << 27) | (off << 4) | 0;
 }
 
 static int msm_spmi_write(struct udevice *dev, int usid, int pid, int off,

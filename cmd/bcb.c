@@ -25,7 +25,15 @@ static const char * const fields[] = {
 	"stage"
 };
 
-static struct bootloader_message bcb __aligned(ARCH_DMA_MINALIGN) = { { 0 } };
+/*
+ * Pad BCB DMA buffer to 4096 bytes for UFS 4K-sector block reads/writes;
+ * sizeof(struct bootloader_message) is only 2048 bytes and would otherwise
+ * overflow adjacent BSS globals (partition_data, block) on 4K-sector UFS LUNs.
+ */
+static union {
+	struct bootloader_message msg;
+	u8 raw[4096];
+} bcb_buf __aligned(ARCH_DMA_MINALIGN);
 static struct disk_partition partition_data;
 
 static struct blk_desc *block;
@@ -40,20 +48,20 @@ static int bcb_not_loaded(void)
 static int bcb_field_get(const char *name, char **fieldp, int *sizep)
 {
 	if (!strcmp(name, "command")) {
-		*fieldp = bcb.command;
-		*sizep = sizeof(bcb.command);
+		*fieldp = bcb_buf.msg.command;
+		*sizep = sizeof(bcb_buf.msg.command);
 	} else if (!strcmp(name, "status")) {
-		*fieldp = bcb.status;
-		*sizep = sizeof(bcb.status);
+		*fieldp = bcb_buf.msg.status;
+		*sizep = sizeof(bcb_buf.msg.status);
 	} else if (!strcmp(name, "recovery")) {
-		*fieldp = bcb.recovery;
-		*sizep = sizeof(bcb.recovery);
+		*fieldp = bcb_buf.msg.recovery;
+		*sizep = sizeof(bcb_buf.msg.recovery);
 	} else if (!strcmp(name, "stage")) {
-		*fieldp = bcb.stage;
-		*sizep = sizeof(bcb.stage);
+		*fieldp = bcb_buf.msg.stage;
+		*sizep = sizeof(bcb_buf.msg.stage);
 	} else if (!strcmp(name, "reserved")) {
-		*fieldp = bcb.reserved;
-		*sizep = sizeof(bcb.reserved);
+		*fieldp = bcb_buf.msg.reserved;
+		*sizep = sizeof(bcb_buf.msg.reserved);
 	} else {
 		printf("Error: Unknown bcb field '%s'\n", name);
 		return -1;
@@ -67,7 +75,7 @@ static void __bcb_reset(void)
 	block = NULL;
 	partition = &partition_data;
 	memset(&partition_data, 0, sizeof(struct disk_partition));
-	memset(&bcb, 0, sizeof(struct bootloader_message));
+	memset(&bcb_buf, 0, sizeof(bcb_buf));
 }
 
 static int __bcb_initialize(const char *iface, int devnum, const char *partp)
@@ -119,10 +127,10 @@ static int __bcb_load(void)
 	int ret;
 
 	cnt = DIV_ROUND_UP(sizeof(struct bootloader_message), partition->blksz);
-	if (cnt > partition->size)
+	if (cnt > partition->size || cnt * partition->blksz > sizeof(bcb_buf.raw))
 		goto err_too_small;
 
-	if (blk_dread(block, partition->start, cnt, &bcb) != cnt) {
+	if (blk_dread(block, partition->start, cnt, bcb_buf.raw) != cnt) {
 		ret = -EIO;
 		goto err_read_fail;
 	}
@@ -227,7 +235,7 @@ static int do_bcb_clear(struct cmd_tbl *cmdtp, int flag, int argc,
 		return bcb_not_loaded();
 
 	if (argc == 1) {
-		memset(&bcb, 0, sizeof(bcb));
+		memset(&bcb_buf, 0, sizeof(bcb_buf));
 		return CMD_RET_SUCCESS;
 	}
 
@@ -289,7 +297,7 @@ static int do_bcb_dump(struct cmd_tbl *cmdtp, int flag, int argc,
 	if (bcb_field_get(argv[1], &field, &size))
 		return CMD_RET_FAILURE;
 
-	print_buffer((ulong)field - (ulong)&bcb, (void *)field, 1, size, 16);
+	print_buffer((ulong)field - (ulong)&bcb_buf.msg, (void *)field, 1, size, 16);
 
 	return CMD_RET_SUCCESS;
 }
@@ -300,8 +308,12 @@ static int __bcb_store(void)
 	int ret;
 
 	cnt = DIV_ROUND_UP(sizeof(struct bootloader_message), partition->blksz);
+	if (cnt * partition->blksz > sizeof(bcb_buf.raw)) {
+		ret = -ENOMEM;
+		goto err;
+	}
 
-	if (blk_dwrite(block, partition->start, cnt, &bcb) != cnt) {
+	if (blk_dwrite(block, partition->start, cnt, bcb_buf.raw) != cnt) {
 		ret = -EIO;
 		goto err;
 	}
