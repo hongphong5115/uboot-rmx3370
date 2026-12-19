@@ -4,6 +4,7 @@
  */
 
 #define OPENSSL_API_COMPAT 0x10101000L
+#define OPENSSL_ENGINE_STUBS
 
 #include "mkimage.h"
 #include <stdlib.h>

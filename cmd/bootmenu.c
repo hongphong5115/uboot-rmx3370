@@ -67,16 +67,13 @@ static void bootmenu_print_entry(void *data)
 	struct bootmenu_entry *entry = data;
 	int reverse = (entry->menu->active == entry->num);
 
-	/*
-	 * Move cursor to line where the entry will be drown (entry->num)
-	 * First 3 lines contain bootmenu header + 1 empty line
-	 */
-	printf(ANSI_CURSOR_POSITION, entry->num + 4, 7);
+	/* Position double-spaced entries cleanly below RMX3370 punch-hole camera */
+	printf(ANSI_CURSOR_POSITION, entry->num * 2 + 12, 5);
 
 	if (reverse)
 		puts(ANSI_COLOR_REVERSE);
 
-	printf("%s", entry->title);
+	printf("  %-40s  ", entry->title);
 
 	if (reverse)
 		puts(ANSI_COLOR_RESET);
@@ -416,8 +413,8 @@ static struct bootmenu_data *bootmenu_create(int uefi, int delay)
 	}
 #endif
 
-	/* Add Exit entry at the end */
-	if (i <= MAX_COUNT - 1) {
+	/* Only add fallback Exit entry if no bootmenu entries were configured */
+	if (i == 0 && i <= MAX_COUNT - 1) {
 		entry = malloc(sizeof(struct bootmenu_entry));
 		if (!entry)
 			goto cleanup;
@@ -480,22 +477,22 @@ static void menu_display_statusline(struct menu *m)
 
 	menu = entry->menu;
 
-	printf(ANSI_CURSOR_POSITION, 1, 1);
-	puts(ANSI_CLEAR_LINE);
-	printf(ANSI_CURSOR_POSITION, 2, 3);
-	puts("*** U-Boot Boot Menu ***");
-	puts(ANSI_CLEAR_LINE_TO_END);
-	printf(ANSI_CURSOR_POSITION, 3, 1);
-	puts(ANSI_CLEAR_LINE);
+	printf(ANSI_CURSOR_POSITION, 7, 4);
+	puts("\033[1;36m============================================\033[0m");
+	printf(ANSI_CURSOR_POSITION, 8, 4);
+	puts("\033[1;33m   RMX3370 Boot Menu  (U-Boot + TWRP)       \033[0m");
+	printf(ANSI_CURSOR_POSITION, 9, 4);
+	puts("\033[1;36m============================================\033[0m");
 
-	/* First 3 lines are bootmenu header + 2 empty lines between entries */
-	printf(ANSI_CURSOR_POSITION, menu->count + 5, 1);
-	puts(ANSI_CLEAR_LINE);
-	printf(ANSI_CURSOR_POSITION, menu->count + 6, 3);
-	puts("Press UP/DOWN to move, ENTER to select, ESC to quit");
+	printf(ANSI_CURSOR_POSITION, menu->count * 2 + 15, 4);
+	puts("Vol Up / Vol Down : Move selection");
 	puts(ANSI_CLEAR_LINE_TO_END);
-	printf(ANSI_CURSOR_POSITION, menu->count + 7, 1);
-	puts(ANSI_CLEAR_LINE);
+	printf(ANSI_CURSOR_POSITION, menu->count * 2 + 16, 4);
+	puts("Power Button      : Select option");
+	puts(ANSI_CLEAR_LINE_TO_END);
+	printf(ANSI_CURSOR_POSITION, menu->count * 2 + 18, 4);
+	puts("\033[1;32mSHIELD: xbl / xbl_config / ocdt / LUN1-3 LOCKED\033[0m");
+	puts(ANSI_CLEAR_LINE_TO_END);
 }
 
 static void handle_uefi_bootnext(void)
@@ -589,8 +586,8 @@ static enum bootmenu_ret bootmenu_show(int uefi, int delay)
 		title = strdup(iter->title);
 		command = strdup(iter->command);
 
-		/* last entry exits bootmenu */
-		if (iter->num == iter->menu->count - 1) {
+		/* fallback Exit entry exits bootmenu */
+		if (iter->type == BOOTMENU_TYPE_NONE) {
 			ret = BOOTMENU_RET_QUIT;
 			goto cleanup;
 		}

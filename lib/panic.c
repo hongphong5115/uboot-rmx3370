@@ -9,12 +9,15 @@
  * Wirzenius wrote this portably, Torvalds fucked it up :-)
  */
 
+#include <asm/global_data.h>
 #include <hang.h>
 #if !defined(CONFIG_PANIC_HANG)
 #include <command.h>
 #endif
 #include <linux/delay.h>
 #include <stdio.h>
+
+DECLARE_GLOBAL_DATA_PTR;
 
 static void panic_finish(void) __attribute__ ((noreturn));
 
@@ -26,7 +29,10 @@ static void panic_finish(void)
 #else
 	flush();  /* flush the panic message before reset */
 
+	if (!gd || !gd->dm_root)
+		hang();
 	do_reset(NULL, 0, 0, NULL);
+	hang();
 #endif
 	while (1)
 		;

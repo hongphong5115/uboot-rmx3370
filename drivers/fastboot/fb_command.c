@@ -56,6 +56,8 @@ static void oem_partconf(char *, char *);
 static void oem_bootbus(char *, char *);
 static void oem_console(char *, char *);
 static void oem_board(char *, char *);
+static void oem_twrp(char *, char *);
+static void oem_fastbootd(char *, char *);
 static void run_ucmd(char *, char *);
 static void run_acmd(char *, char *);
 #if CONFIG_IS_ENABLED(FASTBOOT_CMD_FLASHING)
@@ -187,6 +189,14 @@ static const struct fastboot_command commands[FASTBOOT_COMMAND_COUNT] = {
 	[FASTBOOT_COMMAND_OEM_BOARD] = {
 		.command = "oem board",
 		.dispatch = CONFIG_IS_ENABLED(FASTBOOT_OEM_BOARD, (oem_board), (NULL))
+	},
+	[FASTBOOT_COMMAND_OEM_TWRP] = {
+		.command = "oem twrp",
+		.dispatch = oem_twrp
+	},
+	[FASTBOOT_COMMAND_OEM_FASTBOOTD] = {
+		.command = "oem fastbootd",
+		.dispatch = oem_fastbootd
 	},
 	[FASTBOOT_COMMAND_UCMD] = {
 		.command = "UCmd",
@@ -591,10 +601,9 @@ static void __maybe_unused reboot_bootloader(char *cmd_parameter,
 static void __maybe_unused reboot_fastbootd(char *cmd_parameter,
 					    char *response)
 {
-	if (fastboot_set_reboot_flag(FASTBOOT_REBOOT_REASON_FASTBOOTD))
-		fastboot_fail("Cannot set fastboot flag", response);
-	else
-		fastboot_okay(NULL, response);
+	/* Jump live into embedded TWRP fastbootd after USB detaches cleanly */
+	env_set("fb_next_cmd", "rmx_twrp fastbootd");
+	fastboot_okay(NULL, response);
 }
 
 /**
@@ -739,6 +748,18 @@ void __weak fastboot_oem_board(char *cmd_parameter, void *data, u32 size, char *
 static void __maybe_unused oem_board(char *cmd_parameter, char *response)
 {
 	fastboot_oem_board(cmd_parameter, (void *)fastboot_buf_addr, image_size, response);
+}
+
+static void __maybe_unused oem_twrp(char *cmd_parameter, char *response)
+{
+	env_set("fb_next_cmd", "rmx_twrp boot");
+	fastboot_okay(NULL, response);
+}
+
+static void __maybe_unused oem_fastbootd(char *cmd_parameter, char *response)
+{
+	env_set("fb_next_cmd", "rmx_twrp fastbootd");
+	fastboot_okay(NULL, response);
 }
 
 #if CONFIG_IS_ENABLED(FASTBOOT_CMD_FLASHING)

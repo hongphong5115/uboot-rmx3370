@@ -30,6 +30,23 @@ void hang(void)
 	bootstage_error(BOOTSTAGE_ID_NEED_RESET);
 	if (IS_ENABLED(CONFIG_SANDBOX))
 		os_exit(1);
+#if defined(CONFIG_ARCH_SNAPDRAGON) && defined(CONFIG_ARM64) && !defined(CONFIG_XPL_BUILD)
+	/* Direct PSCI SYSTEM_RESET (0x84000009) + PMIC PS_HOLD fallback */
+	asm volatile(
+		"mov x0, #0x0009\n\t"
+		"movk x0, #0x8400, lsl #16\n\t"
+		"mov x1, #0\n\t"
+		"mov x2, #0\n\t"
+		"mov x3, #0\n\t"
+		"smc #0\n\t"
+		"mov x0, #0x4000\n\t"
+		"movk x0, #0x0c26, lsl #16\n\t"
+		"str wzr, [x0]\n\t"
+		:
+		:
+		: "x0", "x1", "x2", "x3", "memory"
+	);
+#endif
 	for (;;)
 		;
 }

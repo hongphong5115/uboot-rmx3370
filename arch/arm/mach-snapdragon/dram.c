@@ -212,7 +212,7 @@ static void qcom_parse_memory_dt(const fdt64_t *fdt, int *banks, phys_addr_t *ra
 int qcom_parse_memory(const void *fdt, bool fdt_is_internal)
 {
 	phys_addr_t ram_end = 0;
-	int banks;
+	int banks = 0;
 
 	qcom_memmap_source = fdt_is_internal ? QCOM_MEMMAP_SOURCE_INTERNAL_FDT
 					     : QCOM_MEMMAP_SOURCE_EXTERNAL_FDT;
@@ -223,11 +223,15 @@ int qcom_parse_memory(const void *fdt, bool fdt_is_internal)
 	 * If using an internal FDT but the memory node is empty
 	 * then fall back to SMEM.
 	 */
-	if (!prevbl_ddr_banks[0].size && fdt_is_internal) {
-		banks = qcom_parse_memory_smem(&ram_end);
-		if (banks < 0)
-			panic("Couldn't find a valid memory map!\n");
-		qcom_memmap_source = QCOM_MEMMAP_SOURCE_SMEM;
+	if (!prevbl_ddr_banks[0].size) {
+		if (fdt_is_internal) {
+			banks = qcom_parse_memory_smem(&ram_end);
+			if (banks < 0)
+				panic("Couldn't find a valid memory map!\n");
+			qcom_memmap_source = QCOM_MEMMAP_SOURCE_SMEM;
+		} else {
+			return -ENODATA;
+		}
 	}
 
 	/* Sort our RAM banks -_- */

@@ -140,12 +140,12 @@ ifdef building_out_of_srctree
 	fi;									\
 	ln -fsn $(abs_srctree)/$$dest include/asm/arch
 else
-	$(Q)if [ -d arch/$(ARCH)/mach-$(SOC)/include/mach ]; then	\
-		dest=../../mach-$(SOC)/include/mach;			\
-	else								\
-		dest=arch-$(if $(SOC),$(SOC),$(CPU));			\
-	fi;								\
-	ln -fsn $$dest arch/$(ARCH)/include/asm/arch
+	$(Q)rm -rf arch/$(ARCH)/include/asm/arch; \
+	if [ -d arch/$(ARCH)/mach-$(SOC)/include/mach ]; then \
+		cp -r arch/$(ARCH)/mach-$(SOC)/include/mach arch/$(ARCH)/include/asm/arch; \
+	else \
+		ln -fsn arch-$(if $(SOC),$(SOC),$(CPU)) arch/$(ARCH)/include/asm/arch; \
+	fi
 endif
 endif
 

@@ -79,7 +79,7 @@ static const struct {
 		.dispatch = getvar_has_slot,
 		.list = false
 #endif
-#if CONFIG_IS_ENABLED(FASTBOOT_FLASH_MMC)
+#if CONFIG_IS_ENABLED(FASTBOOT_FLASH_MMC) || CONFIG_IS_ENABLED(FASTBOOT_FLASH_BLOCK)
 	}, {
 		.variable = "partition-type",
 		.dispatch = getvar_partition_type,
@@ -249,8 +249,12 @@ static void __maybe_unused getvar_partition_type(char *part_name, char *response
 	struct blk_desc *dev_desc;
 	struct disk_partition part_info;
 
-	r = fastboot_mmc_get_part_info(part_name, &dev_desc, &part_info,
-				       response);
+	if (CONFIG_IS_ENABLED(FASTBOOT_FLASH_BLOCK))
+		r = fastboot_block_get_part_info(part_name, &dev_desc,
+						 &part_info, response);
+	else
+		r = fastboot_mmc_get_part_info(part_name, &dev_desc,
+					       &part_info, response);
 	if (r >= 0) {
 #ifdef CONFIG_XPL_BUILD
 		/* SPL does not pull in filesystem probing just for this getvar. */

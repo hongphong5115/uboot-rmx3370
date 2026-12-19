@@ -1004,6 +1004,13 @@ static u64 set_one_region(u64 start, u64 size, u64 attrs, bool flag, int level)
 	u64 levelsize = 1ULL << levelshift;
 	u64 *pte = find_pte(start, level);
 
+	/* Already unmapped (fault) — skip safely without panicking */
+	if (attrs == PTE_TYPE_FAULT && flag && pte_type(pte) == PTE_TYPE_FAULT) {
+		u64 rem = levelsize - (start & (levelsize - 1));
+
+		return rem < size ? rem : size;
+	}
+
 	/* Can we can just modify the current level block/page? */
 	if (is_aligned(start, size, levelsize)) {
 		if (attrs == PTE_TYPE_FAULT && flag) {

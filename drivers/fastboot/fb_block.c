@@ -9,8 +9,50 @@
 #include <fastboot-internal.h>
 #include <fb_block.h>
 #include <image-sparse.h>
+#include <linux/string.h>
 #include <malloc.h>
 #include <part.h>
+#include <scsi.h>
+
+/*
+ * RMX3370 DDR4 hardware safety guard:
+ * NEVER allow Fastboot flash/erase access to XBL, XBL_CONFIG, OCDT, CDT, DDR,
+ * GPT metadata, or UFS LUNs 1, 2, 3 (wrong XBL breaks 3-button EDL entry).
+ */
+static bool fb_is_protected_partition(const char *part_name)
+{
+	static const char * const denied[] = {
+		"ocdt", "cdt", "engineering_cdt", "cdt_engineering",
+		"ddr", "mdmddr", "gpt", "primarygpt", "backupgpt",
+	};
+	size_t i;
+
+	if (!part_name || !part_name[0])
+		return true;
+
+	if (!strncasecmp(part_name, "xbl", 3) ||
+	    !strncasecmp(part_name, "gpt_", 4))
+		return true;
+
+	for (i = 0; i < ARRAY_SIZE(denied); i++) {
+		if (!strcasecmp(part_name, denied[i]))
+			return true;
+	}
+
+	return false;
+}
+
+static bool fb_is_protected_lun(const struct blk_desc *desc)
+{
+	if (!desc)
+		return true;
+
+	if (desc->uclass_id == UCLASS_SCSI &&
+	    (desc->lun == 1 || desc->lun == 2 || desc->lun == 3))
+		return true;
+
+	return false;
+}
 
 /**
  * FASTBOOT_MAX_BLOCKS_ERASE - maximum blocks to erase per derase call
@@ -141,15 +183,60 @@ int fastboot_block_get_part_info(const char *part_name,
 		fastboot_fail("partition not given", response);
 		return -ENOENT;
 	}
+	if (fb_is_protected_partition(part_name)) {
+		pr_err("BLOCKED fastboot access to protected partition '%s'\n", part_name);
+		fastboot_fail("BLOCKED: critical partition protected (xbl/ocdt)", response);
+		return -EACCES;
+	}
 	if (!interface || !strcmp(interface, "")) {
 		fastboot_fail("block interface isn't provided", response);
 		return -EINVAL;
 	}
 
+	/*
+	 * Multi-LUN UFS lookup across safe LUNs only (LUN 4 -> LUN 0 -> LUN 5).
+	 * Hardware LUNs 1, 2, 3 (xbl/xbl_config/cdt/ddr/ocdt) are hard-skipped.
+	 */
+	if (!strcmp(interface, "scsi")) {
+		static const unsigned char safe_luns[] = { 4, 0, 5 };
+		static bool scsi_lazy_scanned;
+		int i, dev;
+
+		if (IS_ENABLED(CONFIG_SCSI) && !scsi_lazy_scanned &&
+		    !blk_get_dev(interface, 0)) {
+			scsi_lazy_scanned = true;
+			scsi_scan(false);
+		}
+
+		for (i = 0; i < ARRAY_SIZE(safe_luns); i++) {
+			for (dev = 0; dev < 8; dev++) {
+				struct blk_desc *desc = blk_get_dev(interface, dev);
+
+				if (!desc || fb_is_protected_lun(desc))
+					continue;
+				if (desc->lun != safe_luns[i])
+					continue;
+
+				ret = part_get_info_by_name(desc, part_name, part_info);
+				if (ret >= 0) {
+					*dev_desc = desc;
+					return ret;
+				}
+			}
+		}
+
+		fastboot_fail("partition not found on safe UFS LUNs", response);
+		return -ENOENT;
+	}
+
 	*dev_desc = blk_get_dev(interface, device);
-	if (!dev_desc) {
+	if (!*dev_desc) {
 		fastboot_fail("no such device", response);
 		return -ENODEV;
+	}
+	if (fb_is_protected_lun(*dev_desc)) {
+		fastboot_fail("BLOCKED: protected UFS LUN", response);
+		return -EACCES;
 	}
 
 	ret = part_get_info_by_name(*dev_desc, part_name, part_info);
@@ -217,6 +304,11 @@ void fastboot_block_erase(const char *part_name, char *response)
 
 	if (fastboot_block_get_part_info(part_name, &dev_desc, &part_info, response) < 0)
 		return;
+
+	if (fb_is_protected_partition(part_name) || fb_is_protected_lun(dev_desc)) {
+		fastboot_fail("BLOCKED: critical partition/LUN erase denied", response);
+		return;
+	}
 
 	fastboot_block_raw_erase(dev_desc, &part_info, part_name,
 				 fb_mmc_get_boot_offset(), response);
@@ -319,6 +411,11 @@ void fastboot_block_flash_write(const char *part_name, void *download_buffer,
 
 	if (fastboot_block_get_part_info(part_name, &dev_desc, &part_info, response) < 0)
 		return;
+
+	if (fb_is_protected_partition(part_name) || fb_is_protected_lun(dev_desc)) {
+		fastboot_fail("BLOCKED: critical partition/LUN write denied", response);
+		return;
+	}
 
 	if (is_sparse_image(download_buffer)) {
 		fastboot_block_write_sparse_image(dev_desc, &part_info, part_name,

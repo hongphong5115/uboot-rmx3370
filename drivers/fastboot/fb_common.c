@@ -11,11 +11,14 @@
  */
 
 #include <bcb.h>
+#include <blk.h>
 #include <command.h>
 #include <cpu_func.h>
 #include <env.h>
 #include <fastboot.h>
+#include <fb_block.h>
 #include <net.h>
+#include <part.h>
 #include <vsprintf.h>
 
 /**
@@ -98,7 +101,8 @@ int __weak fastboot_set_reboot_flag(enum fastboot_reboot_reason reason)
 #else
 	int ret;
 	static const char * const boot_cmds[] = {
-		[FASTBOOT_REBOOT_REASON_BOOTLOADER] = "bootonce-bootloader",
+		/* reboot-bootloader -> boot-fastboot (skips 3s menu straight to U-Boot Fastboot) */
+		[FASTBOOT_REBOOT_REASON_BOOTLOADER] = "boot-fastboot",
 		[FASTBOOT_REBOOT_REASON_FASTBOOTD] = "boot-fastboot",
 		[FASTBOOT_REBOOT_REASON_RECOVERY] = "boot-recovery"
 	};
@@ -109,6 +113,17 @@ int __weak fastboot_set_reboot_flag(enum fastboot_reboot_reason reason)
 	const char *bcb_iface = CONFIG_IS_ENABLED(FASTBOOT_FLASH_BLOCK,
 						  (CONFIG_VAL(FASTBOOT_FLASH_BLOCK_INTERFACE_NAME)),
 						  ("mmc"));
+
+	if (CONFIG_IS_ENABLED(FASTBOOT_FLASH_BLOCK) && bcb_iface &&
+	    !strcmp(bcb_iface, "scsi")) {
+		struct blk_desc *dev_desc = NULL;
+		struct disk_partition part_info;
+		char dummy_resp[FASTBOOT_RESPONSE_LEN] = { 0 };
+
+		if (fastboot_block_get_part_info("misc", &dev_desc, &part_info,
+						 dummy_resp) >= 0 && dev_desc)
+			device = dev_desc->devnum;
+	}
 
 	if (device == -1) {
 		device = CONFIG_IS_ENABLED(FASTBOOT_FLASH_MMC,
@@ -216,6 +231,26 @@ void fastboot_handle_boot(int command, bool success)
 		break;
 
 	case FASTBOOT_COMMAND_REBOOT:
+#if !defined(CONFIG_XPL_BUILD) && CONFIG_IS_ENABLED(FASTBOOT_FLASH_BLOCK)
+	{
+		/* Clear stale boot-recovery BCB in misc so plain 'fastboot reboot' boots Android OS */
+		struct blk_desc *dev_desc = NULL;
+		struct disk_partition part_info;
+		char dummy_resp[FASTBOOT_RESPONSE_LEN] = { 0 };
+		const char *bcb_iface = CONFIG_VAL(FASTBOOT_FLASH_BLOCK_INTERFACE_NAME);
+
+		if (bcb_iface && !strcmp(bcb_iface, "scsi") &&
+		    fastboot_block_get_part_info("misc", &dev_desc, &part_info,
+						 dummy_resp) >= 0 && dev_desc) {
+			if (!bcb_find_partition_and_load(bcb_iface, dev_desc->devnum, "misc")) {
+				bcb_set(BCB_FIELD_COMMAND, "");
+				bcb_set(BCB_FIELD_RECOVERY, "");
+				bcb_store();
+			}
+			bcb_reset();
+		}
+	}
+#endif
 	case FASTBOOT_COMMAND_REBOOT_BOOTLOADER:
 	case FASTBOOT_COMMAND_REBOOT_FASTBOOTD:
 	case FASTBOOT_COMMAND_REBOOT_RECOVERY:
